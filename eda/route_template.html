@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Freight rates | Route explorer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f5f6;color:#102e45;font:15px/1.4 'Segoe UI',Arial,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1420px;padding:28px 4%;margin:auto}header,.row,.controls{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+b.eyebrow,label{font-size:12px;letter-spacing:1px;text-transform:uppercase;font-weight:700;color:#00796f}
+h1{font-size:clamp(25px,3vw,42px);margin:5px 0 12px;letter-spacing:-1.2px}h2{margin:0;font-size:20px}
+p{margin:7px 0;color:#496376}select,button{border:1px solid #c5d6dd;border-radius:6px;color:#102e45;background:white;padding:9px 13px;font:600 15px 'Segoe UI',sans-serif;cursor:pointer}
+button{background:#102e45;color:white}button:disabled{opacity:.4}button:hover{background:#00796f}
+label select{display:block;margin-top:5px;width:100%}.controls{justify-content:flex-start;align-items:flex-end;margin:8px 0 18px}
+.controls label{flex:1;min-width:140px}.grid{display:grid;grid-template-columns:45% 1fr;gap:18px}
+section{background:white;border-radius:12px;border:1px solid #dae5e9;padding:20px;margin-bottom:16px;min-width:0}
+svg{display:block;width:100%;font-family:inherit;overflow:visible}#map{margin:10px 0}small,.small{font-size:13px;color:#496376}
+table{border-collapse:collapse;width:100%;text-align:right;white-space:nowrap}td,th{padding:10px 8px;border-bottom:1px solid #e6eef0}
+th{color:#496376;font-size:12px;background:#f7fafb;position:sticky;top:0}td:first-child,th:first-child{text-align:left}
+.scroll{overflow:auto;max-height:370px}tr:hover{background:#f3f8fa}#stats{margin:10px 0 15px}
+#stats td{padding:13px 5px;font-weight:600}#stats th{padding:10px 5px}#mix{display:flex;margin:20px 0 6px;height:13px;gap:2px}
+a{color:#00796f;font-weight:600}footer{margin-top:10px;color:#496376}.key{display:flex;gap:18px;font-weight:600}
+@media(max-width:1030px){.grid{grid-template-columns:1fr}main{padding:18px}section{padding:14px}}
+</style></head>
+<body><main>
+<header><b class="eyebrow">Spotter &nbsp;/&nbsp; Freight rates &nbsp; • &nbsp; January – October 2025</b>
+<span class="small">48,000 labelled trips &nbsp; / &nbsp; 4,014 directions &nbsp; / &nbsp; <a href="freight_eda.pdf">View charts ↗</a></span></header>
+<h1 id="heading"></h1>
+<div class="controls">
+<label>Pickup<select id="origin"></select></label><button id="swap" title="Reverse route">⇄ Reverse</button>
+<label>Delivery<select id="dest"></select></label><label>Month<select id="month"></select></label>
+<label>Equipment<select id="type"></select></label><button id="reset">Reset</button></div>
+<div class="grid">
+<section><div class="row"><h2>Route map</h2><select id="basis" aria-label="Map coordinates"><option>Supplied points</option><option>City references</option></select></div>
+<svg id="map" viewBox="0 0 660 365" role="img" aria-label="Map of selected route"></svg>
+<p id="geo"></p><small>US Atlas state boundaries. The line connects endpoints. Supplied coordinates can be displaced. City references are approximate.</small></section>
+<section><h2 id="total"></h2><div id="mix"></div><p id="leader"></p>
+<div class="scroll"><table id="stats"><thead><tr><th>Equipment</th><th>Trips</th><th>Avg rate</th><th>Avg miles</th><th>Avg lb</th><th>$/mi</th><th>$/lb</th></tr></thead><tbody id="summary"></tbody></table></div>
+<p id="spread"></p><small>Each trip counts once. Weight averages and dollars per pound require positive weights. Missing results appear as a dash.</small></section>
+</div>
+<section><div class="row"><h2>Individual loads</h2><div class="key" id="key"></div>
+<div><select id="metric" aria-label="Vertical axis"><option value="4">Posted rate ($)</option><option value="7">Dollars per mile</option><option value="8">Dollars per pound</option><option value="6">Weight (lb)</option><option value="5">Distance (mi)</option></select>
+<select id="by" aria-label="Horizontal axis"><option value="2">By date</option><option value="5">By distance (mi)</option><option value="6">By weight (lb)</option></select></div></div>
+<svg id="plot" viewBox="0 0 1100 245" role="img" aria-label="Individual trips by selected measures"></svg>
+<small>Hover over a dot for the load ID. Axes rescale with selection. Invalid weights are omitted from weight plots and marked below.</small></section>
+<section><div class="row"><h2>Trip ledger</h2><a href="tables/trip_rates.csv">All trip rates ↗</a></div><p>Sorted by shipment date. Asterisk means a negative recorded weight.</p>
+<div class="scroll"><table><thead><tr><th>Load ID</th><th>Date</th><th>Equipment</th><th>Miles</th><th>Weight (lb)</th><th>Posted rate</th><th>$/mile</th><th>$/lb</th></tr></thead><tbody id="ledger"></tbody></table></div></section>
+<footer>Labelled data only &nbsp; / &nbsp; Local, offline view &nbsp; / &nbsp; <a href="tables/routes.csv">Route totals</a> &nbsp; / &nbsp; <a href="tables/route_equipment.csv">Equipment breakdown</a> &nbsp; / &nbsp; <a href="tables/location_audit.csv">Coordinate audit</a></footer></main>
+<script>
+"use strict";
+const trips=__LOADS__, cities=__PLACES__, states=__SHAPES__;
+const colors={"Dry Van":"#00796f","Reefer":"#355abc","Flatbed":"#b95a0c"};
+const names=Object.keys(colors), get=id=>document.getElementById(id);
+const origin=get("origin"),dest=get("dest"),month=get("month"),type=get("type");
+const lanes=new Map();
+for(const row of trips){
+ const k=row[0]+"|"+row[1];
+ if(!lanes.has(k)) lanes.set(k,[]);
+ lanes.get(k).push(row);
+}
+const fmt=(v,n=0)=>v==null?"—":v.toLocaleString("en-US",{minimumFractionDigits:n,maximumFractionDigits:n});
+const mean=(g,i)=>{const a=g.map(r=>r[i]).filter(v=>v!=null && (i!==6||v>0));return a.length?a.reduce((x,y)=>x+y,0)/a.length:null};
+const opts=(select,values)=>select.replaceChildren(...values.map(s=>new Option(s,s)));
+const cityNames=Object.keys(cities).sort();
+opts(origin,cityNames);opts(month,["All months",...Array.from({length:10},(_,i)=>"2025-"+String(i+1).padStart(2,"0"))]);
+opts(type,["All equipment",...names]);
+get("key").innerHTML=names.map(e=>'<span style="color:'+colors[e]+'">● '+e+'</span>').join("");
+const xy=([x,y])=>[(x+126)*10.8,(50-y)*13.4+6];
+const bg=states.map(r=>'<path fill="#dfeaec" stroke="white" d="M'+r.map(p=>xy(p).map(x=>x.toFixed(1)).join(",")).join("L")+'Z"/>').join("");
+function drawMap(a,b){
+ const ref=get("basis").selectedIndex?"reference_":"";
+ const point=s=>[cities[s][ref+"lon"],cities[s][ref+"lat"]];
+ const [x,y]=xy(point(a)),[u,v]=xy(point(b));
+ const dots=cityNames.map(s=>{const [cx,cy]=xy(point(s));return `<circle cx="${cx}" cy="${cy}" r="2.6" fill="#94acb5"><title>${s}</title></circle>`}).join("");
+ const marker=(cx,cy,text,color,sign)=>`<circle cx="${cx}" cy="${cy}" r="6" fill="${color}" stroke="white" stroke-width="2"/><text x="${Math.min(650,Math.max(10,cx))}" y="${cy+sign*24+5}" text-anchor="${cx>350?"end":"start"}" fill="${color}" font-size="17" font-weight="700" stroke="white" stroke-width="4" paint-order="stroke">${text}</text>`;
+ get("map").innerHTML=bg+dots+`<path d="M${x} ${y} L${u} ${v}" stroke="#102e45" stroke-width="3"/>`+marker(x,y,"A • "+a,"#00796f",y<=v?-1:1)+marker(u,v,"B • "+b,"#bc482d",y<=v?1:-1);
+ get("geo").textContent=[a,b].map(s=>s+" ("+point(s).reverse().map(n=>n.toFixed(2)).join(", ")+")").join(" → ");
+}
+
+function drawPlot(rows){
+ const i=+get("by").value,j=+get("metric").value;
+ const xVal=r=>i===2?Date.parse(r[2]):r[i];
+ const data=rows.filter(r=>r[j]!=null&&(!(i===6||j===6)||r[6]>0));
+ if(!data.length){ get("plot").innerHTML='<text x="550" y="125" text-anchor="middle">No observations for this selection</text>';return; }
+ const range=values=>{let lo=Math.min(...values),hi=Math.max(...values);let margin=hi===lo?Math.max(Math.abs(lo)*.04,.001):(hi-lo)*.08;return[lo-margin,hi+margin]};
+ const [lo,hi]=range(data.map(r=>r[j]));
+ const [l,h]=i===2?(month.selectedIndex?[Date.parse(month.value+"-01"),Date.UTC(2025,month.selectedIndex,1)-86400000]:
+ [Date.UTC(2025,0,1),Date.UTC(2025,9,31)]):range(data.map(xVal));
+ const X=v=>85+975*(v-l)/(h-l),Y=v=>202-175*(v-lo)/(hi-lo);
+ let svg="";
+ for(let k=0;k<=4;k++){
+  const v=lo+(hi-lo)*k/4,y=Y(v);
+  svg+=`<path d="M85 ${y} H1060" stroke="#dbe6eb"/><text x="72" y="${y+5}" fill="#496376" text-anchor="end">${fmt(v,j===8?4:j===7?3:hi-lo<10?2:0)}</text>`;
+ }
+ const ticks=i===2&&!month.selectedIndex?10:6;
+ for(let k=0;k<ticks;k++){
+  const v=ticks===10?Date.UTC(2025,k,1):l+(h-l)*k/(ticks-1);
+  const label=i===2?new Date(v).toLocaleDateString("en-US",{timeZone:"UTC",month:"short",day:month.selectedIndex?"numeric":undefined}):fmt(v,1);
+  svg+=`<text x="${X(v)}" y="232" text-anchor="middle" fill="#496376">${label}</text>`;
+ }
+ for(const r of data)svg+=`<circle cx="${X(xVal(r))}" cy="${Y(r[j])}" r="5.8" stroke="white" stroke-width="1.3" fill="${colors[r[3]]}"><title>${r[9]}  •  ${r[2]}  •  ${r[3]}  •  $${fmt(r[4],2)}  •  ${fmt(r[5],1)} mi  •  ${fmt(r[6])} lb</title></circle>`;
+ get("plot").innerHTML=svg;
+}
+function render(){
+ const a=origin.value,b=dest.value,all=lanes.get(a+"|"+b);
+ const rows=all.filter(r=>(!month.selectedIndex||r[2].startsWith(month.value))&&(!type.selectedIndex||r[3]===type.value));
+ get("heading").textContent=a+" → "+b;
+ get("swap").disabled=!lanes.has(b+"|"+a);
+ drawMap(a,b);
+ get("total").textContent=rows.length+" of "+all.length+" trips on this route";
+ const groups=names.map(e=>[e,rows.filter(r=>r[3]===e)]).filter(([,g])=>g.length).sort((a,b)=>b[1].length-a[1].length);
+ get("mix").innerHTML=groups.map(([e,g])=>`<div style="flex:${g.length};background:${colors[e]}"></div>`).join("");
+ const top=groups.filter(([,g])=>g.length===groups[0][1].length).map(([e])=>e);
+ get("leader").textContent=rows.length?(type.selectedIndex?"Selected type":top.length>1?"Tied for most trips":"Most trips")+" • "+top.join(" and ")+" ("+groups[0][1].length+")":"No trips match these filters.";
+ get("summary").innerHTML=groups.map(([e,g])=>`<tr><td style="color:${colors[e]}">${e}</td><td>${g.length}</td><td>$${fmt(mean(g,4),2)}</td><td>${fmt(mean(g,5),1)}</td><td>${fmt(mean(g,6))}</td><td>${fmt(mean(g,7),2)}</td><td>${fmt(mean(g,8),4)}</td></tr>`).join("");
+ const span=(i,n)=>fmt(Math.min(...rows.map(r=>r[i])),n)+" – "+fmt(Math.max(...rows.map(r=>r[i])),n);
+ get("spread").textContent=rows.length?"Miles  "+span(5,1)+"    •    Posted rates ($)  "+span(4,2):"";
+ drawPlot(rows);
+ get("ledger").innerHTML=rows.map(r=>"<tr>"+[r[9],r[2],r[3],fmt(r[5],1),fmt(r[6])+(r[6]<0?"*":""),"$"+fmt(r[4],2),fmt(r[7],3),fmt(r[8],5)].map(s=>"<td>"+s+"</td>").join("")+"</tr>").join("");
+}
+function setRoute(a,b){
+ origin.value=a;
+ const options=cityNames.filter(city=>lanes.has(a+"|"+city));
+ opts(dest,options);
+ dest.value=options.includes(b)?b:options[0];render();
+}
+function reset(){
+ for(const id of ["month","type","by","metric","basis"])get(id).selectedIndex=0;
+ setRoute("Lexington","Atlanta");
+}
+origin.onchange=()=>setRoute(origin.value,dest.value);
+get("swap").onclick=()=>setRoute(dest.value,origin.value);
+get("reset").onclick=reset;
+for(const id of ["dest","month","type","by","metric","basis"])get(id).onchange=render;
+reset();
+</script></body></html>
